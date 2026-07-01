@@ -16,6 +16,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { Loader2, MapPin, Trash2 } from "lucide-react";
 import {
   DEFAULT_TRAILS,
   defaultSpeed,
@@ -40,6 +41,8 @@ import {
 } from "./icons";
 import { CollapsibleSection } from "./components/collapsible-section";
 import { Select } from "./components/select";
+import { useCustomTrails } from "./hooks/use-custom-trails";
+import { simEndpoint } from "./utils/sim-endpoint";
 
 const TRAIL_MORPH_MS = 650;
 
@@ -78,11 +81,22 @@ export function LocationEmulationTool({
   const [playback, setPlayback] = useState<PlaybackState>(INITIAL_PLAYBACK);
   const [error, setError] = useState<string | null>(null);
 
+  // Trails imported from two addresses at runtime (see "Import route" below)
+  // — persisted client-side, never baked into DEFAULT_TRAILS.
+  const { customTrails, addCustomTrail, removeCustomTrail } = useCustomTrails();
+  const allTrails = useMemo<Trail[]>(() => [...DEFAULT_TRAILS, ...customTrails], [customTrails]);
+  const [importOpen, setImportOpen] = useState(false);
+  const [fromAddress, setFromAddress] = useState("");
+  const [toAddress, setToAddress] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+
   const trail = useMemo<Trail>(
-    () => DEFAULT_TRAILS.find((t) => t.id === trailId) ?? DEFAULT_TRAILS[0]!,
-    [trailId],
+    () => allTrails.find((t) => t.id === trailId) ?? DEFAULT_TRAILS[0]!,
+    [allTrails, trailId],
   );
   const prepared = useMemo(() => prepareTrail(trail), [trail]);
+  const isCustomTrail = customTrails.some((t) => t.id === trailId);
 
   // ── Animator ─────────────────────────────────────────────────────────────
   // Ref-mirrored state so the rAF callback (which captures across renders)
@@ -278,9 +292,49 @@ export function LocationEmulationTool({
 
   const onTrailChange = useCallback((id: string) => {
     setTrailId(id);
-    const next = DEFAULT_TRAILS.find((t) => t.id === id);
+    const next = allTrails.find((t) => t.id === id);
     if (next) setMode(next.mode);
-  }, []);
+  }, [allTrails]);
+
+  const onImportRoute = useCallback(async () => {
+    if (importing) return;
+    setImporting(true);
+    setImportError(null);
+    try {
+      const res = await fetch(simEndpoint("api/route"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ from: fromAddress, to: toAddress }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Failed to import route");
+      const imported: Trail = {
+        id: `custom-${Date.now()}`,
+        name: data.name,
+        description: `Imported • ${formatDistance(data.distanceMeters)}`,
+        mode: "drive",
+        waypoints: data.waypoints,
+        loop: false,
+      };
+      addCustomTrail(imported);
+      setTrailId(imported.id);
+      setMode("drive");
+      setFromAddress("");
+      setToAddress("");
+      setImportOpen(false);
+    } catch (e) {
+      setImportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setImporting(false);
+    }
+  }, [importing, fromAddress, toAddress, addCustomTrail]);
+
+  const onDeleteCustomTrail = useCallback(() => {
+    if (!isCustomTrail) return;
+    removeCustomTrail(trailId);
+    setTrailId(DEFAULT_TRAILS[0]!.id);
+    setMode(DEFAULT_TRAILS[0]!.mode);
+  }, [isCustomTrail, trailId, removeCustomTrail]);
 
   // Stop simulating when the panel unmounts so we don't leave the simulator
   // parked on the last waypoint. If we captured a session origin, restore it
@@ -330,19 +384,86 @@ export function LocationEmulationTool({
       }
     >
           <div className="flex flex-col gap-1">
-            <div className="relative block">
-              <Select
-                label="Trail"
-                value={trailId}
-                onChange={onTrailChange}
-                options={DEFAULT_TRAILS.map((t) => ({ value: t.id, label: t.name }))}
-                className="bg-white/[0.04] border border-white/8 rounded-md text-white/90 text-[12px] py-1.5 pr-[26px] pl-2 w-full [transition:background_0.12s,border-color_0.12s] hover:bg-white/[0.07] hover:border-[rgba(255,255,255,0.16)] focus:outline-none focus:bg-white/[0.08] focus:border-[rgba(255,255,255,0.24)]"
-              />
-              <span className="absolute right-[9px] top-1/2 -translate-y-1/2 pointer-events-none flex items-center" aria-hidden="true">
-                <Chevron open={false} />
-              </span>
+            <div className="flex gap-1.5">
+              <div className="relative flex-1 min-w-0">
+                <Select
+                  label="Trail"
+                  value={trailId}
+                  onChange={onTrailChange}
+                  options={allTrails.map((t) => ({ value: t.id, label: t.name }))}
+                  className="bg-white/[0.04] border border-white/8 rounded-md text-white/90 text-[12px] py-1.5 pr-[26px] pl-2 w-full [transition:background_0.12s,border-color_0.12s] hover:bg-white/[0.07] hover:border-[rgba(255,255,255,0.16)] focus:outline-none focus:bg-white/[0.08] focus:border-[rgba(255,255,255,0.24)]"
+                />
+                <span className="absolute right-[9px] top-1/2 -translate-y-1/2 pointer-events-none flex items-center" aria-hidden="true">
+                  <Chevron open={false} />
+                </span>
+              </div>
+              {isCustomTrail && (
+                <button
+                  type="button"
+                  onClick={onDeleteCustomTrail}
+                  className="flex items-center justify-center shrink-0 w-[30px] rounded-md border border-white/8 bg-white/[0.04] text-white/60 cursor-pointer hover:bg-danger/10 hover:border-danger/20 hover:text-danger-soft"
+                  aria-label="Delete imported trail"
+                  title="Delete imported trail"
+                >
+                  <Trash2 size={13} strokeWidth={1.75} />
+                </button>
+              )}
             </div>
             <div className="text-[10px] text-white/45">{trail.description}</div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            {importOpen ? (
+              <div className="flex flex-col gap-1.5 bg-white/[0.03] border border-white/[0.06] rounded-md p-2">
+                <input
+                  value={fromAddress}
+                  onChange={(e) => setFromAddress(e.target.value)}
+                  placeholder="From address"
+                  disabled={importing}
+                  className="bg-white/[0.04] border border-white/8 rounded-md text-white/90 text-[12px] py-1.5 px-2 w-full placeholder:text-white/35 focus:outline-none focus:bg-white/[0.08] focus:border-[rgba(255,255,255,0.24)] disabled:opacity-50"
+                />
+                <input
+                  value={toAddress}
+                  onChange={(e) => setToAddress(e.target.value)}
+                  placeholder="To address"
+                  disabled={importing}
+                  className="bg-white/[0.04] border border-white/8 rounded-md text-white/90 text-[12px] py-1.5 px-2 w-full placeholder:text-white/35 focus:outline-none focus:bg-white/[0.08] focus:border-[rgba(255,255,255,0.24)] disabled:opacity-50"
+                />
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={onImportRoute}
+                    disabled={importing || !fromAddress.trim() || !toAddress.trim()}
+                    className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2.5 border-none rounded-[7px] text-[12px] font-semibold cursor-pointer font-[inherit] bg-white/[0.16] text-white enabled:hover:bg-white/[0.22] disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    {importing ? <Loader2 size={13} strokeWidth={2} className="animate-spin" /> : <MapPin size={13} strokeWidth={2} />}
+                    <span>{importing ? "Routing…" : "Import"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setImportOpen(false); setImportError(null); }}
+                    disabled={importing}
+                    className="py-1.5 px-2.5 border border-white/12 rounded-[7px] text-[12px] font-medium bg-transparent text-white/70 cursor-pointer font-[inherit] hover:bg-white/[0.06] hover:text-white disabled:opacity-40"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                {importError && (
+                  <div className="bg-danger/10 border border-danger/20 text-danger-soft text-[11px] px-2 py-1.5 rounded-md">
+                    {importError}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                className="flex items-center justify-center gap-1.5 py-1.5 px-2.5 border border-white/8 rounded-md text-[11px] font-medium bg-white/[0.02] text-white/60 cursor-pointer font-[inherit] hover:bg-white/[0.06] hover:text-white/90"
+              >
+                <MapPin size={12} strokeWidth={2} />
+                <span>Import route from addresses</span>
+              </button>
+            )}
           </div>
 
           <div className="relative w-full rounded-[10px] overflow-hidden bg-[#0a0a0c] border border-white/[0.06] [aspect-ratio:16/11]">
