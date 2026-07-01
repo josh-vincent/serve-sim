@@ -1,9 +1,11 @@
 #!/usr/bin/env bun
 // Fetch OSM way geometries + NED10m elevations and emit trail waypoint arrays.
 
+import { chainLen, elevations, haversine, resample, type LatLng } from "../src/route-geo";
+
 export {};
 
-type LL = [number, number]; // [lat, lon]
+type LL = LatLng;
 
 async function overpass(query: string): Promise<any> {
   const res = await fetch("https://overpass-api.de/api/interpreter", {
@@ -19,62 +21,6 @@ async function overpass(query: string): Promise<any> {
   return res.json();
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function elevations(coords: LL[], dataset = "ned10m"): Promise<number[]> {
-  const out: number[] = [];
-  for (let i = 0; i < coords.length; i += 90) {
-    const batch = coords.slice(i, i + 90);
-    const locs = batch.map(([lat, lon]) => `${lat.toFixed(6)},${lon.toFixed(6)}`).join("|");
-    const url = `https://api.opentopodata.org/v1/${dataset}?locations=${locs}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
-    if (!res.ok) throw new Error(`opentopodata ${res.status}`);
-    const data: any = await res.json();
-    for (const r of data.results) out.push(r.elevation || 0.0);
-    await sleep(1100);
-  }
-  return out;
-}
-
-function haversine(a: LL, b: LL): number {
-  const R = 6371000;
-  const lat1 = (a[0] * Math.PI) / 180;
-  const lat2 = (b[0] * Math.PI) / 180;
-  const lon1 = (a[1] * Math.PI) / 180;
-  const lon2 = (b[1] * Math.PI) / 180;
-  const h =
-    Math.sin((lat2 - lat1) / 2) ** 2 +
-    Math.cos(lat1) * Math.cos(lat2) * Math.sin((lon2 - lon1) / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
-}
-
-function resample(points: LL[], n: number): LL[] {
-  if (points.length <= n) return points;
-  const cum = [0.0];
-  for (let i = 1; i < points.length; i++) {
-    cum.push(cum[cum.length - 1]! + haversine(points[i - 1]!, points[i]!));
-  }
-  const total = cum[cum.length - 1]!;
-  const closed = points[0]![0] === points[points.length - 1]![0] && points[0]![1] === points[points.length - 1]![1];
-  const out: LL[] = [];
-  for (let i = 0; i < n; i++) {
-    const t = closed ? (i * total) / n : (i * total) / (n - 1);
-    let lo = 0;
-    let hi = cum.length - 1;
-    while (lo + 1 < hi) {
-      const mid = (lo + hi) >> 1;
-      if (cum[mid]! <= t) lo = mid;
-      else hi = mid;
-    }
-    const span = cum[hi]! - cum[lo]!;
-    const f = span === 0 ? 0 : (t - cum[lo]!) / span;
-    const a = points[lo]!;
-    const b = points[hi]!;
-    out.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
-  }
-  return out;
-}
-
 function fmt(points: LL[], alts: number[], indent = "  "): string {
   return points
     .map(([lat, lon], i) => `${indent}{ lat: ${lat.toFixed(5)}, lng: ${lon.toFixed(5)}, alt: ${Math.round(alts[i]!)} },`)
@@ -83,12 +29,6 @@ function fmt(points: LL[], alts: number[], indent = "  "): string {
 
 function near(p: LL, q: LL, tol = 20): boolean {
   return haversine(p, q) < tol;
-}
-
-function chainLen(points: LL[]): number {
-  let t = 0;
-  for (let i = 1; i < points.length; i++) t += haversine(points[i - 1]!, points[i]!);
-  return t;
 }
 
 // Nearest-match stitcher: at each step, extends the chain with the CLOSEST

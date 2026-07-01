@@ -24,6 +24,7 @@ import {
 } from "./devicekit-chrome";
 import { createExecUpgradeHandler, type UiRequestHandler } from "./exec-ws";
 import { UI_OPTIONS, getUiStatus, normalizeUiValue, setUiOption } from "./ui-settings";
+import { importRouteBetweenAddresses, RouteImportError } from "./route-import";
 
 type SimReq = IncomingMessage;
 type SimRes = ServerResponse;
@@ -96,6 +97,7 @@ type StartRequestBody = { udid?: string };
 type ReleaseRequestBody = { targetId?: string };
 type HighlightRequestBody = { targetId?: string; on?: boolean };
 type ExecRequestBody = { command?: string };
+type RouteImportRequestBody = { from?: string; to?: string };
 
 /** Re-exported alias for the canonical device-state record in `./state`. */
 export type ServeSimState = ServeSimDeviceState;
@@ -1568,6 +1570,32 @@ export function simMiddleware(options?: SimMiddlewareOptions): SimMiddleware {
           res.writeHead(500, { "Content-Type": "application/json" });
           res.end(JSON.stringify({
             error: err instanceof Error ? err.message : "Failed to highlight target",
+          }));
+        }
+      });
+      return;
+    }
+
+    // POST /api/route — import a driving route between two addresses for the
+    // location-emulation panel. Body shape: { from: string, to: string }.
+    // Geocodes both via Nominatim, routes via OSRM's public demo server, and
+    // returns a densified, elevation-tagged waypoint list (see
+    // ./route-import.ts). Point-to-point, not baked into DEFAULT_TRAILS — the
+    // client persists it client-side as a custom trail.
+    if (url === base + "/api/route" && req.method === "POST") {
+      let body = "";
+      req.on("data", (chunk: Buffer) => (body += chunk));
+      req.on("end", async () => {
+        try {
+          const { from, to } = JSON.parse(body || "{}") as RouteImportRequestBody;
+          const imported = await importRouteBetweenAddresses(from ?? "", to ?? "");
+          res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+          res.end(JSON.stringify(imported));
+        } catch (err) {
+          const status = err instanceof RouteImportError && err.code === "input" ? 400 : 502;
+          res.writeHead(status, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({
+            error: err instanceof Error ? err.message : "Failed to import route",
           }));
         }
       });
