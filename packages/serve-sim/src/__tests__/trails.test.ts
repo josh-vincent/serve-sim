@@ -55,6 +55,20 @@ describe("prepareTrail", () => {
     }
   });
 
+  test("Albert Park Circuit matches the real AGP circuit length (~5.3 km)", () => {
+    const trail = DEFAULT_TRAILS.find((t) => t.id === "albert-park-circuit")!;
+    const prepared = prepareTrail(trail);
+    expect(prepared.totalDistance).toBeGreaterThan(4800);
+    expect(prepared.totalDistance).toBeLessThan(5800);
+  });
+
+  test("Sydney Harbour Bridge round-trip matches the real crossing (~2.3 km)", () => {
+    const trail = DEFAULT_TRAILS.find((t) => t.id === "sydney-harbour-bridge")!;
+    const prepared = prepareTrail(trail);
+    expect(prepared.totalDistance).toBeGreaterThan(1800);
+    expect(prepared.totalDistance).toBeLessThan(2800);
+  });
+
   test("normalises altitude so y >= 0 and rawMin/Max preserved", () => {
     const trail = DEFAULT_TRAILS.find((t) => t.id === "tam-ridge")!;
     const prepared = prepareTrail(trail);
